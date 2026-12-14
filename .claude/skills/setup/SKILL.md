@@ -50,6 +50,7 @@ Show the whole profile as one short page and let them correct it. Then write `Pr
 - `title_exclude`: add titles they'd skip and other functions that share words with theirs (e.g., "product marketing" for a product manager).
 - `title_include_needs`: for broad title words that only count with a second word (e.g., "member of technical staff" counts only with "product").
 - `yc_roles`: the YC job board categories that match their role types (from ycombinator.com/jobs/role/<category>, e.g. `product-manager`, `software-engineer`, `designer`, `sales-manager`, `marketing`, `operations`). Leave it empty if they don't want startups.
+- `workday_terms`: 1-3 short search phrases that cover their titles (e.g., "registered nurse", "nurse manager"). Workday boards can only be searched, not listed in full, and each phrase adds scan time.
 - `newsletters`: offer the startup-jobs newsletters listed in the template's note when they want startups, and add any job newsletter they already read that has an RSS feed.
 - `location_home`: each city plus its common spellings and nearby cities (e.g., "new york", "nyc", "brooklyn"; "san francisco", "bay area", "palo alto").
 - The template's remote and block lists assume a US search. For anyone searching elsewhere, rewrite `location_remote_ok` with their country's names and remove their country and cities from `location_block`.

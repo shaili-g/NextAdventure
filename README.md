@@ -44,7 +44,7 @@ Then it sets up the rest, a few questions at a time:
 ## Where the jobs come from
 
 The daily scan goes straight to the source, before roles spread to the big job sites:
-- **Company job boards:** each company's own listings, read directly from the hiring systems most companies use: Ashby, Greenhouse, Lever, Workday and Dover. That's tens of thousands of postings on a typical morning, checked in seconds.
+- **Company job boards:** each company's own listings, read directly from the hiring systems most companies use: Ashby, Greenhouse, Lever, Workday and Dover. That's tens of thousands of postings on a typical morning, checked in a few minutes. Workday sometimes turns scanners away; when it does, your dashboard names the companies it couldn't check.
 - **The Y Combinator job board:** startups hiring in your role categories.
 - **Hacker News "Who is hiring":** the monthly thread where founders post roles themselves.
 - **Startup job newsletters**, such as next play and Ali Rohde Jobs, plus any job newsletter you already read.
@@ -100,3 +100,4 @@ You don't need exact words. Say it your way, or type the slash command.
 - Scheduled runs happen only while the Claude app is open.
 - Each task runs on the Claude model that suits it: a fast, low-cost model for scanning, a stronger one for scoring, and the strongest for resumes, cover letters and application answers.
 - To change what you're looking for, say "update my search profile". The scan filters change with it.
+- Changing the code? Run the tests with `python3 -m unittest discover tests`. They need no internet connection and don't touch your files.

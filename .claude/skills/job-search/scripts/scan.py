@@ -31,6 +31,7 @@ import re
 import html
 import subprocess
 import sys
+import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -117,25 +118,92 @@ def lever(c, board):
                    url=j.get("hostedUrl", ""), posted=iso(j.get("createdAt")), salary=sal)
 
 
-def workday(c, board):
+# ---- Workday ----
+# Workday blocks clients that ask too much too fast, so its boards are read one request
+# at a time with a pause. When it refuses (rate limit or bot check), the scan stops asking
+# that server group (wd1, wd5...) for the day and reports it. Never retry or work around it.
+WORKDAY_PAUSE = 3        # seconds between requests
+WORKDAY_MAX_SECONDS = 480  # time limit per run; boards not reached are reported
+WORKDAY_MAX_JOBS = 400   # per board and search term
+workday_state = {"last": 0.0, "start": None, "blocked": set()}
+notes = []  # partial or skipped boards; printed with the errors so nothing is missed quietly
+
+
+class WorkdayStop(RuntimeError):
+    """Don't send this request: the server group refused earlier, or time ran out."""
+
+
+def workday_get(wd, url, data=None):
+    st = workday_state
+    if wd in st["blocked"]:
+        raise WorkdayStop(f"Workday is refusing scans from its {wd} servers today")
+    now = time.monotonic()
+    if st["start"] is None:
+        st["start"] = now
+    if now - st["start"] > WORKDAY_MAX_SECONDS:
+        raise WorkdayStop("out of time for Workday today")
+    time.sleep(max(0, st["last"] + WORKDAY_PAUSE - now))
+    try:
+        return get(url, data)
+    except RuntimeError as e:
+        # 429 = refused. 403 on a board is a refusal too; on a single job it can mean "removed".
+        if re.search(r"error: 429" if data is None else r"error: (429|403)", str(e)):
+            st["blocked"].add(wd)
+            raise WorkdayStop(f"Workday refused the request (rate limit or bot check, {wd} servers)") from e
+        raise
+    finally:
+        st["last"] = time.monotonic()
+
+
+def workday_terms(cfg):
+    """What to type into each Workday board's search box. It has no "list everything"."""
+    terms = [t for t in cfg.get("workday_terms", []) if not t.startswith("_")]
+    return terms or cfg["title_include"][:3] or [""]
+
+
+def workday(c, board, cfg):
     tenant, wd, site = board.split("|")
     base = f"https://{tenant}.{wd}.myworkdayjobs.com"
-    offset, total = 0, 1
-    while offset < total and offset < 400:
-        d = get(f"{base}/wday/cxs/{tenant}/{site}/jobs",
-                {"appliedFacets": {}, "limit": 20, "offset": offset, "searchText": "product"})
-        total = d.get("total") or 0
-        posts = d.get("jobPostings") or []
-        if not posts:
-            break
-        for j in posts:
-            loc = j.get("locationsText", "")
-            if re.fullmatch(r"\d+ Locations", loc.strip()):
-                loc = ""  # Workday hides multi-location lists; let job-fit check the posting
-            yield dict(title=j.get("title", ""), location=loc,
-                       url=f"{base}/{site}{j.get('externalPath','')}",
-                       posted=workday_date(j.get("postedOn")), salary="")
-        offset += len(posts)
+    api = f"{base}/wday/cxs/{tenant}/{site}"
+    found = {}
+    for term in workday_terms(cfg):
+        offset, total = 0, 1
+        while offset < min(total, WORKDAY_MAX_JOBS):
+            try:
+                d = workday_get(wd, f"{api}/jobs",
+                                {"appliedFacets": {}, "limit": 20, "offset": offset, "searchText": term})
+            except WorkdayStop as e:
+                if not found:
+                    raise
+                notes.append(f"{c} (workday): only {len(found)} postings read. {e}")
+                return list(found.values())
+            total = d.get("total") or total  # Workday sends the total only on the first page
+            posts = d.get("jobPostings") or []
+            if not posts:
+                break
+            for j in posts:
+                path = j.get("externalPath", "")
+                loc = j.get("locationsText", "")
+                many = bool(re.fullmatch(r"\d+ Locations", loc.strip()))
+                posted = workday_date(j.get("postedOn"))
+                found[path] = dict(title=j.get("title", ""), location="" if many else loc,
+                                   url=f"{base}/{site}{path}", posted=posted, salary="",
+                                   too_old=(days_since(posted) or 0) >= SOURCE_MAX_DAYS)
+                if many:  # the list hides the cities; main() looks them up if the title fits
+                    found[path]["detail"] = (wd, api + path)
+            offset += len(posts)
+        if total > WORKDAY_MAX_JOBS:
+            notes.append(f"{c} (workday): read the first {WORKDAY_MAX_JOBS} of {total} results for \"{term}\"")
+    return list(found.values())
+
+
+def workday_locations(detail):
+    """All the cities of a job listed only as "3 Locations"; empty if they can't be read."""
+    try:
+        info = workday_get(*detail)["jobPostingInfo"]
+        return "; ".join([info.get("location") or ""] + (info.get("additionalLocations") or [])).strip("; ")
+    except Exception:
+        return ""  # unknown: job-fit checks the posting
 
 
 def dover(c, board):
@@ -361,11 +429,17 @@ def main():
 
     def fetch(feed):
         ats, board, company = feed
-        return [dict(company=company, **j) for j in FETCHERS[ats](company, board)]
+        args = (company, board, cfg) if ats == "workday" else (company, board)
+        return [dict(company=company, **j) for j in FETCHERS[ats](*args)]
 
     batches = []  # (ats, jobs); every job dict carries its company
-    with ThreadPoolExecutor(max_workers=16) as pool:
-        futures = [pool.submit(fetch, f) for f in feeds]
+    # Start with a different Workday company each day, so a block or the time limit
+    # doesn't always cost the same ones.
+    wd_feeds = [f for f in feeds if f[0] == "workday"]
+    k = TODAY.toordinal() % len(wd_feeds) if wd_feeds else 0
+    feeds = [f for f in feeds if f[0] != "workday"] + wd_feeds[k:] + wd_feeds[:k]
+    with ThreadPoolExecutor(max_workers=16) as pool, ThreadPoolExecutor(max_workers=1) as one_at_a_time:
+        futures = [(one_at_a_time if f[0] == "workday" else pool).submit(fetch, f) for f in feeds]
         for (ats, board, company), fut in zip(feeds, futures):
             try:
                 jobs = fut.result()
@@ -396,6 +470,7 @@ def main():
         for j in jobs:
             company = j.pop("company")
             too_old = j.pop("too_old", False)
+            detail = j.pop("detail", None)
             requeued = j.pop("requeued", False)
             first_scan = j.pop("first_scan", False)
             backlog_old = j.pop("backlog_old", False)
@@ -404,6 +479,9 @@ def main():
                 counts["already_seen"] += 1
                 continue
             seen.add(j["url"])
+            if detail and not too_old and not backlog_old and title_ok(j["title"], cfg) \
+                    and not in_tracker(company, j["title"], tkeys):
+                j["location"] = workday_locations(detail)
             if too_old:
                 status = "skipped_old"
             elif not title_ok(j["title"], cfg):
@@ -449,7 +527,7 @@ def main():
                 w.writerow(HIST_COLS)
             w.writerows(rows)
     print(json.dumps({"date": TODAY.isoformat(), "dry_run": dry, "counts": counts,
-                      "errors": errors, "new": new}, indent=1))
+                      "errors": errors + notes, "new": new}, indent=1))
 
 
 if __name__ == "__main__":
